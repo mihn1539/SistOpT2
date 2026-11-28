@@ -1,0 +1,5 @@
+/rw
+/rw.exe
+/rw-tsan
+/rw-tsan.exe
+*.o
