@@ -1,44 +1,69 @@
-Tarea 2 de Sistemas Operativos — Lectores y escritores
+Tarea 2 de Sistemas Operativos 2026 — Lectores y escritores
 
-ESTADO DEL PROYECTO
+ARCHIVOS
 
-Está implementado el modo cond. El monitor admite tres políticas:
-lectores, escritores y fifo. El programa valida los argumentos,
-crea las hebras y comprueba las invariantes del registro compartido.
+  control_rw.hpp          interfaz común ControlRW y enum Politica
+  monitor_rw.hpp/.cpp     MonitorRW: mutex + condition_variable, políticas
+                          lectores, escritores y fifo, traza de admisión (modo cond)
+  control_atomico_rw.hpp/.cpp
+                          ControlAtomicoRW: prioridad de escritores con una
+                          palabra std::atomic<uint64_t> y CAS (modo atomic)
+  verificador.hpp/.cpp    tipos de la traza y verificar_traza()
+  rw.cpp                  programa principal: argumentos, hebras, registro,
+                          invariantes, mediciones y resumen
+  test_verificador.cpp    prueba del verificador con trazas sintéticas
+  scripts/e1.sh           experimento E1 (corrección y prioridades)
+  scripts/e2.sh           experimento E2 (costo de sincronización)
+  scripts/trazas.sh       trazas cortas por política para el anexo
+  resultados/             CSV y trazas generados por los scripts
 
-Con la traza habilitada, el verificador revisa la política de admisión.
-El argumento notraza desactiva esa verificación.
+COMPILACIÓN (Linux o WSL, g++ con C++17)
 
-Se probaron las tres políticas con 6 lectoras, 2 escritoras y 20
-operaciones por hebra. Las tres dieron politica_ok=SI, correcto=SI,
-version=40, doble_version=80 y cero inconsistencias y solapamientos.
-También se probó FIFO con notraza.
+  make            genera ./rw
+  make tsan       genera ./rw-tsan con ThreadSanitizer
+  make test       compila y ejecuta ./test_verificador
+  make clean
 
-CÓMO PROBAR EL AVANCE
+EJECUCIÓN
 
-Desde la raíz del repositorio, en Linux o WSL:
+  ./rw <modo> <politica> <L> <E> <K> <dur_lec_us> <dur_esc_us> [notraza]
 
-  g++ -std=c++17 -O2 -Wall -Wextra -pthread rw.cpp monitor_rw.cpp verificador.cpp -o rw
-  ./rw cond fifo 6 2 20 2000 5000
+  modo       cond (monitor) | atomic (CAS; solo con politica escritores)
+  politica   lectores | escritores | fifo
+  L, E       L >= 1, E >= 1, L + E <= 1000
+  K          operaciones por hebra, K >= 1
+  dur_*_us   duración de cada lectura/escritura simulada, >= 0
+  notraza    desactiva la traza y su verificación (para E2)
 
-En Windows, con g++ desde PowerShell:
+  Ejemplos:
+    ./rw cond escritores 6 2 100 200 500
+    ./rw atomic escritores 6 2 100 200 500
+    ./rw cond escritores 6 2 100 200 500 notraza
 
-  g++ -std=c++17 -O2 -Wall -Wextra -pthread rw.cpp monitor_rw.cpp verificador.cpp -o rw.exe
-  .\rw.exe cond fifo 6 2 20 2000 5000
+  El programa termina con código 0 si correcto=SI y 1 en otro caso
+  (argumentos inválidos, falla al crear hebras o verificación fallida).
 
-Cambiar fifo por lectores o escritores para probar las otras políticas.
-Agregar notraza al final para desactivar el registro de eventos.
+  Con la variable de entorno RW_TRAZA=<archivo>, el modo cond con traza
+  guarda además la traza completa, una anotación por línea:
+  <n_anotacion> <hebra> <tipo> <accion> <turno>.
 
-PLAN PARA CONTINUAR
+SALIDA
 
-1. Implementar ControlAtomicoRW con prioridad de escritores, estado
-   empaquetado y CAS. Conectar atomic escritores en rw.cpp y sumar los
-   intentos fallidos por causa después de los join().
-2. Agregar las mediciones de pared, CPU y espera por tipo de hebra.
-   Usar la misma región de medición para cond y atomic.
-3. Crear el Makefile para generar ./rw y actualizar estas instrucciones.
-4. Ejecutar E1 y E2 según el PDF, con cinco repeticiones por caso.
-   Guardar ejemplos de trazas. Para E2, usar notraza y K=10000 en
-   la configuración sin pausas.
-5. Preparar el informe y la presentación con el diseño, los resultados
-   y la comparación entre espera bloqueante y espera activa.
+  Resumen en pares clave=valor: modo, política, L, E, K, operaciones,
+  version y doble_version finales, inconsistencias, solapamientos de
+  escritoras, máximo de lectoras simultáneas, tiempo de pared, tiempo de
+  creación de hebras, tiempo de CPU del proceso, espera promedio y máxima
+  de lectoras y escritoras, y correcto=SI/NO. El modo cond con traza agrega
+  politica_ok=SI/NO y evidencia; el modo atomic agrega los intentos
+  fallidos por causa (recurso ocupado, escritoras esperando, CAS fallido).
+
+REPRODUCIR LOS RESULTADOS
+
+  make
+  scripts/e1.sh 5      # 5 configs x 4 variantes x 5 ejecuciones -> resultados/e1.csv
+  scripts/e2.sh 5      # escritores cond vs atomic, notraza, 8/8 con K=10000
+                       # -> resultados/e2.csv y resultados/e2_promedios.csv
+  scripts/trazas.sh    # -> resultados/traza_{lectores,escritores,fifo}.txt
+
+  Los tiempos dependen del equipo. Los resultados incluidos se obtuvieron en
+  WSL2 con 16 CPU x86_64 y g++ 15.2.

@@ -3,3 +3,5 @@
 /rw-tsan
 /rw-tsan.exe
 *.o
+/test_verificador
+/resultados
