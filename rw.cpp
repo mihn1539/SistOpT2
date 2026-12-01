@@ -5,6 +5,8 @@
 #include <charconv>
 #include <climits>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <ctime>
 #include <iomanip>
 #include <iostream>
@@ -309,7 +311,19 @@ int main(int argc, char* argv[]) {
 
     ResultadoTraza resultado;
     if (config.guardar_traza) {
-        resultado = verificar_traza(monitor->obtener_traza(), config.politica);
+        const auto traza = monitor->obtener_traza();
+        resultado = verificar_traza(traza, config.politica);
+        // Opcional: RW_TRAZA=<archivo> guarda la traza para los fragmentos del informe.
+        if (const char* ruta = std::getenv("RW_TRAZA")) {
+            std::ofstream salida(ruta);
+            const char* acciones[] = {"Pide", "Entra", "Sale"};
+            for (std::size_t i = 0; i < traza.size(); ++i) {
+                const auto& a = traza[i];
+                salida << i << ' ' << a.hebra << ' '
+                       << (a.tipo == Tipo::Lectora ? "Lectora" : "Escritora") << ' '
+                       << acciones[static_cast<int>(a.accion)] << ' ' << a.turno << '\n';
+            }
+        }
     }
 
     const bool correcto = invariantes_ok && resultado.ok;
@@ -319,7 +333,9 @@ int main(int argc, char* argv[]) {
               << " politica=" << nombre_politica(config.politica)
               << " L=" << config.lectoras
               << " E=" << config.escritoras
-              << " K=" << config.operaciones << '\n'
+              << " K=" << config.operaciones
+              << " operaciones_lectura=" << config.lectoras * config.operaciones
+              << " operaciones_escritura=" << esperada << '\n'
               << "version=" << registro.version
               << " doble_version=" << registro.doble_version
               << " inconsistencias=" << inconsistencias.load()
