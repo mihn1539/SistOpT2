@@ -11,3 +11,4 @@
 __pycache__/
 /informe/*
 !/informe/informe.tex
+!/informe/informe.pdf
