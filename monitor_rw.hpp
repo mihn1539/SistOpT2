@@ -19,7 +19,8 @@ public:
     std::vector<AnotacionTraza> obtener_traza();
 
 private:
-    void entrar(Tipo tipo);
+    // Rutinas comunes; se llaman con el mutex m ya tomado por el método público.
+    void entrar(std::unique_lock<std::mutex>& lock, Tipo tipo);
     void salir(Tipo tipo);
     void anotar(Tipo tipo, Accion accion, long turno);
 

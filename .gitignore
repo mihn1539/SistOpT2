@@ -5,6 +5,9 @@
 *.o
 /test_verificador
 /resultados/*
-!/resultados/README.txt
 !/resultados/e1_promedios.csv
-!/resultados/e2_tabla_informe.csv
+!/resultados/e2.csv
+!/resultados/e2_promedios.csv
+__pycache__/
+/informe/*
+!/informe/informe.tex
