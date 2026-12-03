@@ -24,6 +24,9 @@ COMPILACIÓN (Linux o WSL, g++ con C++17)
   make tsan       genera ./rw-tsan con ThreadSanitizer
                   En algunos kernels rw-tsan falla con "unexpected memory
                   mapping"; ejecutar con setarch $(uname -m) -R ./rw-tsan ...
+                  TSan solo revisa los entrelazamientos que ocurrieron en esa
+                  ejecución: la ausencia de alertas no prueba que no haya
+                  carreras ni que el programa sea correcto.
   make test       compila y ejecuta ./test_verificador
   make clean
 
@@ -72,10 +75,10 @@ REPRODUCIR LOS RESULTADOS
   Los tiempos dependen del equipo. E1 se midió en Linux Mint 22.1 (12 CPU
   x86_64, g++ 13.3) y E2 en WSL2 (16 CPU x86_64, g++ 15.2).
 
-  El promedio real de E1 está en resultados/e1_promedios.csv (lo calcula
-  scripts/resumir_e1.py). La tabla E2 del informe se conserva como
-  resultados/e2_tabla_informe.csv, que es una transcripción, no un promedio:
-  el CSV crudo de WSL2 no se conservó. scripts/e2.sh 5 genera el promedio
-  real resultados/e2_promedios.csv en el equipo donde se ejecute; ese archivo
-  no se versiona porque depende del equipo. La réplica local de E2 se usó solo
-  para registrar max_lectoras_simultaneas; la tabla E2 sigue siendo la de WSL2.
+  Datos del informe versionados en resultados/:
+    e1_promedios.csv   tabla E1 (promedios de 5 ejecuciones por caso)
+    e2.csv             las 50 ejecuciones crudas de E2
+    e2_promedios.csv   tabla E2 (promedios de 5 ejecuciones por caso)
+  El resto de resultados/ (e1.csv, trazas) se genera y no se versiona.
+  Volver a correr los scripts sobrescribe estos archivos con las mediciones
+  del equipo donde se ejecuten; en otro equipo los tiempos cambian.

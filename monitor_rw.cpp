@@ -13,25 +13,29 @@ MonitorRW::MonitorRW(Politica p) : MonitorRW(p, true) {}
 MonitorRW::MonitorRW(Politica p, bool guardar)
     : politica(p), guardar_traza(guardar) {}
 
+// Cada método público toma el mutex del monitor al inicio y lo pasa a la rutina común.
 void MonitorRW::entrar_lectura() {
-    entrar(Tipo::Lectora);
+    std::unique_lock<std::mutex> lock(m);
+    entrar(lock, Tipo::Lectora);
 }
 
 void MonitorRW::salir_lectura() {
+    std::unique_lock<std::mutex> lock(m);
     salir(Tipo::Lectora);
 }
 
 void MonitorRW::entrar_escritura() {
-    entrar(Tipo::Escritora);
+    std::unique_lock<std::mutex> lock(m);
+    entrar(lock, Tipo::Escritora);
 }
 
 void MonitorRW::salir_escritura() {
+    std::unique_lock<std::mutex> lock(m);
     salir(Tipo::Escritora);
 }
 
-void MonitorRW::entrar(Tipo tipo) {
-    std::unique_lock<std::mutex> lock(m);
-
+// Se llama con `lock` tomado sobre m.
+void MonitorRW::entrar(std::unique_lock<std::mutex>& lock, Tipo tipo) {
     const bool lectora = tipo == Tipo::Lectora;
     int& pendientes = lectora ? lectoras_pendientes : escritoras_pendientes;
     const long turno = politica == Politica::Fifo ? siguiente_turno++ : -1;
@@ -75,9 +79,8 @@ void MonitorRW::entrar(Tipo tipo) {
     }
 }
 
+// Se llama con el mutex m tomado.
 void MonitorRW::salir(Tipo tipo) {
-    std::lock_guard<std::mutex> lock(m);
-
     if (tipo == Tipo::Lectora) {
         --lectoras_activas;
     } else {
@@ -99,6 +102,6 @@ void MonitorRW::anotar(Tipo tipo, Accion accion, long turno) {
 }
 
 std::vector<AnotacionTraza> MonitorRW::obtener_traza() {
-    std::lock_guard<std::mutex> lock(m);
+    std::unique_lock<std::mutex> lock(m);
     return traza;
 }

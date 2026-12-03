@@ -1,0 +1,544 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noshorthands,es-tabla]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{itemsep=1pt,topsep=3pt}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.15}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  rulecolor=\color{black!30},
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=4pt,
+  belowskip=4pt,
+  escapeinside={(*}{*)}
+}
+
+\title{\textbf{Tarea 2: Sincronización}\\[2pt]
+\large Políticas de prioridad con monitores y operaciones atómicas}
+\author{Sistemas Operativos --- Cecilia Hernández}
+\date{2 de diciembre de 2026}
+
+\begin{document}
+\maketitle
+\vspace{-1.2em}
+\begin{center}
+Repositorio: \url{https://github.com/mihn1539/SistOpT2}
+\end{center}
+
+%=====================================================================
+\section{Integrantes y distribución del trabajo}
+
+\noindent\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Integrante & Trabajo realizado \\
+\midrule
+{Trinidad Castro} & {Integración del modo atómico en el programa principal} \\
+{Martín Henríquez} & {ControlAtomicoRW, Makefile, pruebas y experimentos} \\
+{Matías Palacios} & {Implementación de MonitorRW, verificación de trazas e integración del modo cond} \\
+{Jorge Pedreros} & {Informe y presentación} \\
+\bottomrule
+\end{tabularx}
+
+%=====================================================================
+\section{Estructura del programa}
+
+Ambas implementaciones derivan de la clase abstracta \code{ControlRW}
+(\code{control\_rw.hpp}), de modo que las hebras, el registro y las mediciones de
+\code{rw.cpp} son los mismos en los dos modos. Las lectoras tienen los identificadores
+$0..L-1$ y las escritoras $L..L+E-1$; cada hebra guarda el suyo en
+\code{thread\_local int id\_hebra}. Cada hebra repite $K$ veces este ciclo: mide el tiempo y
+llama a \code{entrar\_*()}; actualiza el diagnóstico; accede al registro y duerme
+\code{dur\_*\_us} \emph{fuera} del monitor; y llama a \code{salir\_*()}.
+
+\paragraph{Diagnóstico (R2).} Hay un único \code{std::atomic<int>}, separado del estado de
+admisión: cada lectora le suma 1 y cada escritora le suma 1024. Como hay a lo sumo 999
+lectoras, un solo \code{fetch\_add} indica qué había dentro al entrar:
+\begin{itemize}
+  \item una lectora detecta un solapamiento si el valor previo es $\geq 1024$;
+  \item una escritora, si el valor previo es $\neq 0$;
+  \item el máximo de lectoras simultáneas se obtiene como \code{previo \% 1024 + 1}.
+\end{itemize}
+Al ser una única variable modificada con operaciones atómicas de lectura-modificación-escritura,
+existe un orden total entre ellas. La ventana entre la admisión y el \code{fetch\_add} es mínima;
+el diagnóstico cubre los solapamientos observados, no es una prueba formal.
+
+Al terminar, el programa comprueba que $\mathit{version} = EK$,
+$\mathit{doble\_version} = 2EK$, que no hubo inconsistencias
+($\mathit{doble\_version} \neq 2\cdot\mathit{version}$ vista por una lectora) y que no hubo
+solapamientos. Si todo se cumple, imprime \code{correcto=SI}.
+
+%=====================================================================
+\section{Diseño de \code{MonitorRW}}
+
+Es una sola clase y la política llega como parámetro. Todo el estado de admisión es privado:
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}>{\ttfamily}lX@{}}
+\toprule
+\normalfont Atributo & Significado \\
+\midrule
+m & mutex del monitor; cada método público lo toma al comenzar con \code{unique\_lock} y lo libera al retornar \\
+cv & única variable de condición; se espera con \code{cv.wait(lock, predicado)} \\
+lectoras\_activas, escritora\_activa & quién está dentro del recurso \\
+lectoras\_pendientes, escritoras\_pendientes & quién pidió y todavía no entra \\
+siguiente\_turno, turno\_admision & FIFO: próximo turno que se entrega y próximo que puede entrar \\
+traza & \code{std::vector<AnotacionTraza>} (R6) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Protocolo.} \code{entrar\_*()} toma el mutex y llama a la rutina privada
+\code{entrar(lock, tipo)}, que asigna un turno si la política es FIFO, incrementa los pendientes, anota \code{Pide} y espera con el predicado de la
+Tabla~\ref{tab:predicados}. Cuando el predicado se cumple, mueve la solicitud de pendientes a
+activas y anota \code{Entra}. \code{salir\_*()} toma el mutex y \code{salir(tipo)} descuenta a la hebra activa, anota
+\code{Sale} y, si el recurso quedó libre ($\mathit{lectoras\_activas}=0$), hace
+\code{notify\_all()}. El turno de cada solicitud se guarda en un \code{thread\_local} para
+anotarlo también en \code{Sale}; esto funciona porque cada hebra tiene a lo sumo una
+solicitud en curso.
+
+\begin{table}[ht]
+\centering\small
+\caption{Condiciones de admisión (predicado de \code{wait}). $\mathit{EA}$ = escritora activa,
+$\mathit{LA}$ = lectoras activas, $\mathit{LP}$/$\mathit{EP}$ = lectoras/escritoras
+pendientes, $t$ = turno propio, $\mathit{TA}$ = \code{turno\_admision}.}
+\label{tab:predicados}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Política & Una lectora entra si\ldots & Una escritora entra si\ldots \\
+\midrule
+Lectores (R3)   & $\lnot\mathit{EA}$ & $\lnot\mathit{EA} \land \mathit{LA}=0 \land \mathit{LP}=0$ \\
+Escritores (R4) & $\lnot\mathit{EA} \land \mathit{EP}=0$ & $\lnot\mathit{EA} \land \mathit{LA}=0$ \\
+FIFO (R5)       & $\lnot\mathit{EA} \land t=\mathit{TA}$ & $\lnot\mathit{EA} \land \mathit{LA}=0 \land t=\mathit{TA}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Notificaciones (R7).} Con una sola variable de condición y \code{notify\_all()},
+todas las hebras bloqueadas reevalúan su predicado, así que nunca queda dormida una hebra que
+podría entrar. Hay tres momentos en que alguna condición puede volverse verdadera, y en los
+tres se notifica:
+\begin{itemize}
+  \item cuando sale la escritora;
+  \item cuando sale la última lectora;
+  \item en FIFO, cuando entra una lectora, porque avanza \code{turno\_admision} y la siguiente
+        lectora del lote ya puede entrar.
+\end{itemize}
+Los demás cambios de estado (un nuevo \code{Pide}, una lectora que sale sin ser la última)
+solo agregan restricciones, así que no habilitan a nadie. El costo de \code{notify\_all()}
+es despertar hebras que vuelven a dormir; se discute en la Sección~\ref{sec:e2}.
+
+\paragraph{Política FIFO.} El turno se asigna bajo el mutex en el \code{Pide}, así que el
+orden de llegada es el orden de registro en el monitor, sin depender de \code{mutex::lock()} ni
+de \code{notify}. Solo puede entrar la solicitud cuyo turno coincide con
+\code{turno\_admision}, y cada \code{Entra} lo incrementa, de modo que los ingresos siguen
+exactamente el orden de los turnos. De ahí salen tres propiedades:
+\begin{itemize}
+  \item \textbf{Lotes de lectoras.} Una lectora que entra avanza el turno y notifica. Si la
+        solicitud siguiente también es una lectora, entra mientras la primera sigue leyendo.
+  \item \textbf{Una escritora bloquea a las posteriores.} Mientras la escritora con turno $t$
+        espera a que salgan las lectoras anteriores, \code{turno\_admision} sigue valiendo $t$,
+        así que ninguna lectora con turno mayor puede adelantarla.
+  \item \textbf{Sin inanición.} \code{turno\_admision} solo crece. Si las operaciones terminan,
+        toda solicitud llega a ser la primera de la fila y entra, así que nadie la adelanta
+        indefinidamente.
+\end{itemize}
+
+%=====================================================================
+\section{Diseño de \code{ControlAtomicoRW} (prioridad de escritores)}
+\label{sec:atomico}
+
+\paragraph{Formato de la palabra.} Todo el estado vive en un único
+\code{std::atomic<std::uint64\_t> estado}, y la clase incluye
+\code{static\_assert(std::atomic<std::uint64\_t>::is\_always\_lock\_free)}.
+
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Bits & Campo \\
+\midrule
+0--15  & lectoras activas \\
+16     & escritora activa \\
+17--31 & sin uso (0) \\
+32--47 & escritoras esperando \\
+48--63 & sin uso (0) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Como $L+E \leq 1000$, cada contador vale a lo sumo $999 < 2^{16} = 65536$. Por eso ningún
+campo se desborda hacia el vecino, y los bits libres separan aún más los campos.
+
+\paragraph{Protocolo.} Toda admisión se decide con un CAS exitoso sobre la palabra completa.
+El CAS compara la palabra entera con el valor leído, así que la condición evaluada y el cambio
+escrito se refieren al mismo estado: si otra hebra modificó la palabra en medio, el CAS falla y
+la hebra vuelve a evaluar.
+
+\begin{lstlisting}
+entrar_lectura:
+  repetir:
+    s = estado.load()
+    si s.escritora_activa:             fallo recurso_ocupado
+    si no, si s.esperando > 0:         fallo escritoras_esperando
+    si no, si CAS(s, s + 1):           retornar          // +1 lectora activa
+    si no:                             fallo cas
+    yield()
+
+entrar_escritura:
+  estado.fetch_add(1 << 32)                               // se registra como esperando
+  repetir:
+    s = estado.load()
+    si s.escritora_activa o s.lectoras > 0:  fallo recurso_ocupado
+    si no, si CAS(s, s - (1<<32) + (1<<16)): retornar    // sale de esperando, queda activa
+    si no:                                   fallo cas
+    yield()
+
+salir_lectura:   estado.fetch_sub(1)
+salir_escritura: estado.fetch_sub(1 << 16)
+\end{lstlisting}
+
+\begin{itemize}
+  \item \textbf{Prioridad de escritores.} El \code{fetch\_add} registra a la escritora como
+        esperando antes de su primer intento. Desde ese momento ninguna lectora nueva puede ganar
+        el CAS, porque la condición $\mathit{esperando}=0$ falla sobre la misma palabra. Las
+        lectoras activas terminan normalmente, y la escritora entra cuando el campo de lectoras
+        llega a 0.
+  \item \textbf{Exclusión.} Una escritora solo gana el CAS si la palabra no muestra lectoras ni
+        escritora activa, y una lectora solo si no hay escritora activa. Ambas decisiones son
+        atómicas.
+  \item \textbf{Lectoras concurrentes.} El CAS de una lectora solo suma 1, así que varias
+        lectoras pueden estar dentro a la vez (hasta $L$ lectoras). No hay un candado global.
+\end{itemize}
+
+\paragraph{Espera activa e instrumentación (R10).} Una hebra que no puede entrar vuelve a leer
+la palabra y reintenta, llamando a \code{std::this\_thread::yield()} entre intentos. No usa
+pausas, \code{atomic::wait} ni \code{notify}. Cada hebra lleva sus propios contadores de
+fallos por causa en un \code{thread\_local}, y \code{rw.cpp} los suma después de los
+\code{join()}. Si en un intento se cumplen dos causas a la vez (escritora activa y escritoras
+esperando), se cuenta como recurso ocupado.
+
+\paragraph{Por qué no es lock-free.} Lock-free exige que, entre todas las hebras, siempre
+alguna complete su operación en un número finito de pasos propios. Este protocolo no lo
+garantiza:
+\begin{enumerate}
+  \item La escritora $W$ gana el CAS: la palabra queda con $\mathit{escritora\_activa}=1$.
+  \item El sistema operativo desaloja a $W$ antes de que llame a \code{salir\_escritura()}, por
+        ejemplo durante su \code{sleep\_for} o al terminar su quantum.
+  \item Las lectoras $R_1\ldots R_n$ y la escritora $W_2$ ven $\mathit{escritora\_activa}=1$ en
+        cada intento, cuentan un fallo y llaman a \code{yield()}.
+  \item Mientras $W$ no vuelva a ejecutarse, ninguna otra hebra completa una entrada, por muchos
+        pasos que dé. El progreso global depende de que $W$ avance.
+\end{enumerate}
+Es el mismo comportamiento de un candado: el CAS hace atómica la decisión, pero no elimina la
+dependencia de que la hebra que está dentro salga. El enunciado pide sincronización correcta
+sin mutex, no una estructura lock-free.
+
+%=====================================================================
+\section{Traza de admisión, verificador e invariantes}
+
+\paragraph{Traza (R6).} Las anotaciones \code{Pide}, \code{Entra} y \code{Sale} se agregan
+mientras se tiene el mutex del monitor, así que el orden del vector es exactamente el orden
+en que cambió el estado. \code{obtener\_traza()} devuelve una copia, también bajo el mutex.
+Con \code{notraza} no se registra nada.
+
+\paragraph{Verificador.} \code{verificar\_traza(traza, politica)} recorre la traza y
+reconstruye cuántas lectoras y escritoras están activas y pendientes. También comprueba que
+cada solicitud sea consistente:
+\begin{itemize}
+  \item cada hebra tiene una sola solicitud abierta;
+  \item \code{Entra} viene después de \code{Pide}, y \code{Sale} después de \code{Entra};
+  \item el turno es el mismo en las tres anotaciones: en FIFO los turnos de \code{Pide} son
+        consecutivos desde 0, y en las otras políticas el turno es $-1$;
+  \item ninguna solicitud queda abierta al final.
+\end{itemize}
+En cada \code{Entra} revisa además la regla de la política (Tabla~\ref{tab:reglas}). Ante una
+violación informa el número de la anotación y la regla incumplida, e imprime
+\code{politica\_ok=NO}.
+
+\begin{table}[ht]
+\centering\small
+\caption{Reglas del verificador e indicador de evidencia.}
+\label{tab:reglas}
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+Política & Regla en cada \code{Entra} & Evidencia \\
+\midrule
+Todas & Una escritora entra sin lectoras ni escritora activas; una lectora entra sin escritora activa & --- \\
+Lectores & Una escritora entra sin lectoras pendientes; si una lectora pide sin escritora activa, la anotación siguiente es su \code{Entra} & Lectoras que entraron con escritoras pendientes \\
+Escritores & Una lectora entra sin escritoras pendientes & Lectoras que pidieron con escritoras pendientes \\
+FIFO & El $k$-ésimo \code{Entra} corresponde al turno $k$ & Lectoras que entraron con otra lectora activa \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Validación del verificador.} Usamos dos pruebas:
+\begin{itemize}
+  \item \textbf{Trazas sintéticas.} \code{make test} ejecuta 11 casos en
+        \code{test\_verificador.cpp}, con trazas válidas y con una violación conocida por regla.
+        En cada caso se comprueba el resultado, el índice de la anotación que falla y la
+        evidencia.
+  \item \textbf{Fallas inyectadas.} Modificamos a propósito el monitor de tres maneras:
+        lectoras que ignoran a las escritoras pendientes, FIFO sin turno, y escritoras que no
+        esperan a las lectoras pendientes. El verificador detectó las dos primeras en la
+        primera ejecución y la tercera en 4 de 6 ejecuciones. Que la tercera no aparezca
+        siempre es esperable, porque depende del orden en que despiertan las hebras.
+        Esas modificaciones fueron temporales y no forman parte del código entregado.
+\end{itemize}
+
+\paragraph{Carreras de datos.} \code{make tsan} compila con ThreadSanitizer. Ejecutamos las
+tres políticas del modo \code{cond} y el modo \code{atomic}, con y sin pausas, sin ningún
+aviso. Esto solo cubre los entrelazamientos que ocurrieron en esas ejecuciones; la ausencia de
+alertas no prueba que no existan carreras.
+
+\subsection*{E1: corrección y prioridades}
+
+Hicimos 5 ejecuciones de cada combinación de configuración y variante (\code{scripts/e1.sh}),
+100 en total. Las 100 terminaron con \code{correcto=SI}: $\mathit{version}=EK$,
+$\mathit{doble\_version}=2EK$, 0 inconsistencias y 0 solapamientos. Las 75 ejecuciones del modo
+\code{cond} terminaron además con \code{politica\_ok=SI}. Equipo de E1: Linux Mint 22.1, 12 CPU
+x86\_64, g++ 13.3.
+
+\begin{table}[ht]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\caption{E1: promedio de 5 ejecuciones. Evidencia de R6 en el modo \code{cond} y fallos de
+admisión del modo \code{atomic} separados por causa (R10).}
+\label{tab:e1}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Evidencia (cond)} & \multicolumn{3}{c}{Fallos atomic (R10)} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Config. ($L/E/K/d_l/d_e$) & Lectores & Escritores & FIFO & Ocupado & Esperando & CAS \\
+\midrule
+1/1/20/500/500   &   19,0 &   1,0 &    0,0 & 53\,777 & 6 & 1 \\
+6/2/100/200/500  &  595,4 &   6,8 &  500,0 & 2\,255\,790 & 21\,124 & 102 \\
+2/6/100/500/200  &  198,6 &   2,0 &   99,8 & 2\,592\,388 & 10\,613 & 329 \\
+8/8/100/0/0      &  497,8 &  20,8 &  278,4 & 0 & 0 & 0,2 \\
+8/1/200/1000/100 & 1592,0 &  19,2 & 1400,0 & 1\,067\,043 & 2\,604\,115 & 578 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+En las configuraciones con varias lectoras, el indicador de evidencia de las tres políticas es
+mayor que 0, así que las reglas sí se pusieron a prueba.
+\begin{itemize}
+  \item \textbf{Primera configuración.} Con una sola lectora, la evidencia de FIFO es 0 porque
+        nunca hay dos lectoras activas a la vez.
+  \item \textbf{Tres causas de fallo en \code{atomic}.} Con pausas domina \emph{recurso ocupado}
+        (53\,777 a 2\,592\,388 intentos): choques con una escritora activa o con lectoras activas.
+        Los fallos por \emph{escritoras esperando} (6 a 2\,604\,115) son la evidencia de R4:
+        lectoras que encontraron una escritora pendiente y no entraron. Los de \emph{CAS} son
+        escasos (máximo 578), señal de poca contención sobre la palabra; en 8/8/100/0/0 los
+        contadores de recurso ocupado y escritoras esperando quedan en 0, y el CAS promedia 0,2
+        (un fallo en una de cinco ejecuciones). Con $K=100$ y sin pausas el modo \code{atomic}
+        dura menos de 1\,ms; en E2 ($K=10000$) el CAS falla 98\,283 veces.
+  \item \textbf{Inanición de escritoras.} En 8/1/200/1000/100 con la política de lectores, la
+        espera máxima de la escritora fue de 212\,ms en una ejecución de unos 243\,ms:
+        prácticamente espera a que terminen todas las lectoras. Con las políticas de escritores
+        y FIFO, la espera máxima fue de 1,1\,ms y 1,3\,ms.
+  \item \textbf{Espera de lectoras.} En 2/6/100/500/200, la espera máxima de una lectora fue de
+        151\,ms con la política de escritores, 1,8\,ms con FIFO y 0,06\,ms con la de lectores.
+\end{itemize}
+
+%=====================================================================
+\section{Comparación experimental (E2) y discusión}
+\label{sec:e2}
+
+E2 compara la política de escritores en sus dos implementaciones, sin traza (\code{notraza}),
+con 5 ejecuciones por caso (\code{scripts/e2.sh}). La configuración sin pausas se corrió con
+$K=10000$.
+\begin{itemize}
+  \item \textbf{Tiempos medidos.} El tiempo de pared va desde antes de crear la primera hebra
+        hasta el último \code{join()}, igual en ambos modos. El tiempo de CPU se mide con
+        \code{CLOCK\_PROCESS\_CPUTIME\_ID}; incluye el trabajo de todas las hebras, así que por
+        sí solo no mide el costo de espera.
+  \item \textbf{Equipo de E2.} WSL2, 16 CPU x86\_64, g++ 15.2.
+\end{itemize}
+
+\begin{table}[ht]
+\centering\footnotesize
+\setlength{\tabcolsep}{1.6pt}
+\caption{E2: promedios de 5 ejecuciones, política de escritores. Esperas en $\mu$s; \emph{Máx.\,L}
+= máximo de lectoras simultáneas (\code{max\_lectoras\_simultaneas}); fallos del modo
+\code{atomic} por recurso ocupado / escritoras esperando / CAS.}
+\label{tab:e2}
+\begin{tabular}{@{}llrrrrc@{\hspace{8pt}}r@{}}
+\toprule
+Config. & Modo & Pared ms & CPU ms & Lect. prom/máx & Escr. prom/máx & Máx.\,L & Fallos atomic \\
+\midrule
+1/1/20/500/500   & cond   &  25,1 &     1,0 &   629 / 12\,571 &    6 / 115 & 1 & --- \\
+                 & atomic &  24,6 &    22,6 &   611 / 1\,424  &  493 / 752 & 1 & 138\,511/771/1 \\
+\addlinespace
+6/2/100/200/500  & cond   & 171,8 &    40,2 & 1\,439 / 137\,284 &   664 / 10\,465 & 6 & --- \\
+                 & atomic & 155,7 &   894,6 & 1\,272 / 124\,310 &   627 / 2\,132  & 6 & 4\,332\,288/26\,509/17 \\
+\addlinespace
+2/6/100/500/200  & cond   & 275,8 &   108,1 & 2\,146 / 212\,212 & 1\,684 / 9\,985  & 2 & --- \\
+                 & atomic & 247,9 & 1\,263,0 & 1\,860 / 184\,480 & 1\,470 / 11\,297 & 2 & 5\,923\,179/6\,118/426 \\
+\addlinespace
+8/8/10000/0/0    & cond   & 380,9 &   834,0 &  36,9 / 346\,601 &  29,7 / 8\,948 & 3,4 & --- \\
+                 & atomic &  29,3 &   331,5 &   2,6 / 19\,017  &   1,4 / 1\,176 & 4,6 & 463\,189/221\,768/98\,283 \\
+\addlinespace
+8/1/200/1000/100 & cond   & 475,4 &    94,4 & 1\,211 / 38\,344 & 1\,119 / 1\,502 & 8 & --- \\
+                 & atomic & 486,2 & 2\,010,5 & 1\,198 / 46\,441 & 1\,434 / 5\,037 & 8 & 2\,967\,571/4\,224\,037/794 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Las 50 ejecuciones de E2 terminaron con \code{correcto=SI}. Con pausas, el máximo de lectoras
+simultáneas es siempre $L$: todas las lectoras llegan a estar dentro a la vez. En 8/8/10000/0/0
+no llega a 8 (entre 3 y 5 según la ejecución), porque con secciones vacías una lectora sale antes
+de que entren las demás.
+
+\paragraph{Espera activa frente a bloqueo, con pausas.} Cuando las secciones críticas duran
+cientos de microsegundos, el tiempo de pared de las dos versiones es parecido (\(\pm\)10\,\%),
+porque lo dominan el trabajo simulado y la serialización de las escritoras. El tiempo de CPU,
+en cambio, es entre 10 y 25 veces mayor en \code{atomic}: por ejemplo, 2\,011\,ms frente a
+94\,ms en 8/1/200, para una ejecución de unos 480\,ms.
+
+La diferencia viene de la espera activa. Las hebras de \code{atomic} que no pueden entrar
+reintentan sin parar: entre todas suman de 2,9 a 5,9 millones de fallos por recurso ocupado en
+las configuraciones con varias hebras, y \code{yield()} solo cede el núcleo si hay otra hebra
+lista. En \code{cond}, una hebra bloqueada duerme en el núcleo del sistema y no consume CPU.
+
+La espera promedio de las lectoras es algo menor en \code{atomic}, porque una hebra que gira
+detecta el cambio de la palabra al instante, mientras que en \code{cond} hay que despertarla y
+volver a planificarla. Con las escritoras no ocurre siempre: en 1/1 la escritora espera
+493\,$\mu$s en \code{atomic} y 6\,$\mu$s en \code{cond}. En \code{cond}, la escritora que sale
+vuelve a pedir antes de que la lectora despierte, así que encadena sus 20 escrituras (por eso la
+lectora espera hasta 12,6\,ms). En \code{atomic}, la lectora que gira en otro núcleo gana el CAS
+apenas la escritora sale, y las dos se alternan.
+
+\paragraph{Alta contención con secciones críticas vacías (8/8/10000/0/0).} Aquí la situación
+se invierte: \code{atomic} es 13 veces más rápido en tiempo de pared (29\,ms frente a 381\,ms)
+y usa menos CPU (331\,ms frente a 834\,ms). Hay tres razones:
+\begin{itemize}
+  \item cada entrada y salida en \code{cond} pasa por el mutex del monitor, que se vuelve el
+        cuello de botella;
+  \item \code{notify\_all()} despierta a hebras que solo vuelven a dormir (\emph{thundering
+        herd}), con cambios de contexto y llamadas a futex;
+  \item en \code{atomic}, la sección crítica dura nanosegundos, así que reintentar cuesta menos
+        que dormir y despertar, y con 16 hebras en 16 CPU nadie le quita el núcleo a la hebra
+        que está dentro.
+\end{itemize}
+En esta configuración aparecen 98\,283 fallos de CAS, que reflejan la contención real sobre la
+palabra; en las configuraciones con pausas, los fallos de CAS son casi 0. Esta ventaja depende
+de tener al menos tantos núcleos como hebras: con más hebras que núcleos, las que giran le
+quitarían CPU a la escritora activa y el peor caso de la Sección~\ref{sec:atomico} se volvería
+frecuente.
+
+\paragraph{Equidad e inanición.}
+\begin{itemize}
+  \item \textbf{Escritores.} Con esta política hay inanición de lectoras en las dos
+        implementaciones: en 2/6/100/500/200 y 6/2/100/200/500, la espera máxima de las
+        lectoras llega a 124--212\,ms, mientras que la de las escritoras queda en 2--11\,ms.
+  \item \textbf{Lectores.} En 8/1/200 (E1), la escritora espera 212\,ms.
+  \item \textbf{FIFO.} Acota ambas esperas: en E1, ninguna espera máxima de FIFO supera 2\,ms. El costo es un menor paralelismo de lectoras (lotes más cortos) y más despertares.
+\end{itemize}
+Estas mediciones describen las ejecuciones observadas en este equipo. Una ejecución rápida o
+sin inanición no garantiza corrección ni equidad en todos los entrelazamientos.
+
+%=====================================================================
+\section{Conclusiones}
+
+\begin{itemize}
+  \item \textbf{Corrección del monitor.} Implementa las tres políticas con un único mutex, una
+        variable de condición y predicados explícitos. En las 75 ejecuciones del modo
+        \code{cond} de E1, las trazas verificadas cumplieron la regla de su política, y los
+        indicadores de evidencia mostraron que las reglas se pusieron a prueba.
+  \item \textbf{Versión atómica.} Logra la misma prioridad de escritores, decidiendo cada
+        admisión con un único CAS sobre una palabra de 64 bits. No es lock-free: depende de que
+        la hebra que está dentro salga.
+  \item \textbf{Costo de esperar.} Bloquearse sale barato en CPU cuando la espera es larga;
+        girar sale barato en latencia cuando las secciones críticas son muy cortas y sobran
+        núcleos. Con trabajo simulado de cientos de microsegundos, la espera activa multiplicó
+        el tiempo de CPU por 10--25 sin acortar el tiempo de pared de forma apreciable.
+  \item \textbf{Políticas.} Las de prioridad maximizan el rendimiento del grupo favorecido a
+        costa de inanición del otro; FIFO ofrece esperas acotadas para ambos.
+\end{itemize}
+
+%=====================================================================
+\appendix
+\section{Anexo: fragmentos de traza}
+
+Los fragmentos se generaron con \code{scripts/trazas.sh} y la configuración
+\code{3 2 2 300 300}: lectoras 0--2 y escritoras 3--4. El formato es
+\code{n hebra tipo acción turno}.
+
+\noindent\begin{minipage}{\linewidth}
+\paragraph{Lectores.} Las escritoras 3 y 4 piden con lectoras activas. Las lectoras que piden
+después entran de inmediato (en la anotación siguiente), adelantando a las escritoras
+pendientes. Las escritoras solo entran cuando no quedan lectoras activas ni pendientes.
+\begin{lstlisting}
+ 6  3 Escritora Pide  -1
+ 7  4 Escritora Pide  -1
+ 8  0 Lectora   Sale  -1
+ 9  0 Lectora   Pide  -1
+10  0 Lectora   Entra -1     <- entra con 2 escritoras pendientes
+...
+19  2 Lectora   Sale  -1
+20  3 Escritora Entra -1     <- recien sin lectoras activas ni pendientes
+\end{lstlisting}
+\end{minipage}
+
+
+\noindent\begin{minipage}{\linewidth}
+\paragraph{Escritores.} La lectora 2 pide mientras la escritora 3 espera (anotación 5) y no
+entra hasta que no quedan escritoras pendientes: la escritora 4 entra dos veces y luego la 3. Las lectoras activas 0 y 1 terminan normalmente.
+\begin{lstlisting}
+ 4  3 Escritora Pide  -1
+ 5  2 Lectora   Pide  -1     <- pide con escritora pendiente
+ 6  4 Escritora Pide  -1
+ 7  0 Lectora   Sale  -1
+ 9  1 Lectora   Sale  -1
+10  4 Escritora Entra -1
+...
+16  3 Escritora Entra -1
+17  3 Escritora Sale  -1
+18  2 Lectora   Entra -1     <- entra cuando no quedan escritoras pendientes
+\end{lstlisting}
+\end{minipage}
+
+
+\noindent\begin{minipage}{\linewidth}
+\paragraph{FIFO.} Las lectoras con turnos 0, 1 y 2 entran juntas. La escritora con turno 3
+espera a que salgan, y la lectora con turno 5, que pidió después, no la adelanta. Más adelante,
+los turnos 5, 6 y 7 forman un nuevo lote de lectoras concurrentes.
+\begin{lstlisting}
+ 1  0 Lectora   Entra 0
+ 3  2 Lectora   Entra 1      <- lote: 3 lectoras activas
+ 5  1 Lectora   Entra 2
+ 6  3 Escritora Pide  3
+ 7  4 Escritora Pide  4
+ 9  0 Lectora   Pide  5      <- llega despues de la escritora 3
+12  1 Lectora   Sale  2
+14  3 Escritora Entra 3      <- el turno 3 entra antes que el turno 5
+17  4 Escritora Entra 4
+19  0 Lectora   Entra 5
+21  2 Lectora   Entra 6
+22  1 Lectora   Entra 7
+\end{lstlisting}
+\end{minipage}
+
+
+\end{document}
