@@ -1,0 +1,11 @@
+modo,L,E,K,dur_lec_us,dur_esc_us,n,tiempo_pared_ms,tiempo_creacion_ms,tiempo_cpu_ms,espera_lec_prom_us,espera_lec_max_us,espera_esc_prom_us,espera_esc_max_us,max_lectoras_simultaneas,fallos_recurso_ocupado,fallos_escritoras_esperando,fallos_cas,fallos_totales,correcto_NO,fuente
+cond,1,1,20,500,500,5,25.1,-,1.0,629,12571,6,115,-,-,-,-,-,-,informe (WSL2)
+atomic,1,1,20,500,500,5,24.6,-,22.6,611,1424,493,752,-,138511,771,1,139283,-,informe (WSL2)
+cond,6,2,100,200,500,5,171.8,-,40.2,1439,137284,664,10465,-,-,-,-,-,-,informe (WSL2)
+atomic,6,2,100,200,500,5,155.7,-,894.6,1272,124310,627,2132,-,4332288,26509,17,4358814,-,informe (WSL2)
+cond,2,6,100,500,200,5,275.8,-,108.1,2146,212212,1684,9985,-,-,-,-,-,-,informe (WSL2)
+atomic,2,6,100,500,200,5,247.9,-,1263.0,1860,184480,1470,11297,-,5923179,6118,426,5929723,-,informe (WSL2)
+cond,8,8,10000,0,0,5,380.9,-,834.0,36.9,346601,29.7,8948,-,-,-,-,-,-,informe (WSL2)
+atomic,8,8,10000,0,0,5,29.3,-,331.5,2.6,19017,1.4,1176,-,463189,221768,98283,783240,-,informe (WSL2)
+cond,8,1,200,1000,100,5,475.4,-,94.4,1211,38344,1119,1502,-,-,-,-,-,-,informe (WSL2)
+atomic,8,1,200,1000,100,5,486.2,-,2010.5,1198,46441,1434,5037,-,2967571,4224037,794,7192402,-,informe (WSL2)

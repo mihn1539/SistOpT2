@@ -4,4 +4,7 @@
 /rw-tsan.exe
 *.o
 /test_verificador
-/resultados
+/resultados/*
+!/resultados/README.txt
+!/resultados/e1_promedios.csv
+!/resultados/e2_tabla_informe.csv

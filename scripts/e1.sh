@@ -29,3 +29,9 @@ for cfg in "${CONFIGS[@]}"; do
 done
 echo "E1: $(($(wc -l < "$OUT") - 1)) ejecuciones en $OUT"
 echo "Ejecuciones con correcto=NO: $(grep -c ',NO$' "$OUT" || true)"
+if command -v python3 >/dev/null 2>&1; then
+  python3 scripts/resumir_e1.py
+  echo "E1: promedios en resultados/e1_promedios.csv"
+else
+  echo "E1: python3 no encontrado; no se generó resultados/e1_promedios.csv" >&2
+fi
